@@ -1,0 +1,146 @@
+name: Replace root with current NJOL source
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_zip_url:
+        description: 'Direct URL of the current NJOL Source ZIP'
+        required: true
+        default: 'https://files.manuscdn.com/user_upload_by_module/session_file/310519664095524388/VAdKBftpoqwXygwZ.zip'
+        type: string
+      confirmation:
+        description: 'Type REPLACE_ROOT to confirm replacing the repository root'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  replace-root:
+    name: Replace repository root from current NJOL source
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Require explicit confirmation
+        shell: bash
+        env:
+          CONFIRMATION: ${{ inputs.confirmation }}
+        run: |
+          set -euo pipefail
+          test "$CONFIRMATION" = "REPLACE_ROOT" || {
+            echo '::error::Type REPLACE_ROOT exactly to confirm this destructive operation.'
+            exit 1
+          }
+
+      - name: Checkout current main branch
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Configure Git
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Download current NJOL Source ZIP
+        shell: bash
+        env:
+          SOURCE_ZIP_URL: ${{ inputs.source_zip_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/njol-source
+          curl --fail --location --retry 3 --retry-delay 5 \
+            --output /tmp/njol-source/NJOL-current-Source.zip \
+            "$SOURCE_ZIP_URL"
+          test -s /tmp/njol-source/NJOL-current-Source.zip
+
+      - name: Validate source archive safely
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 <<'PY'
+          import shutil
+          import zipfile
+          from pathlib import Path
+
+          archive = Path('/tmp/njol-source/NJOL-current-Source.zip')
+          extracted = Path('/tmp/njol-extracted')
+          destination = Path('/tmp/njol-new-root')
+          shutil.rmtree(extracted, ignore_errors=True)
+          shutil.rmtree(destination, ignore_errors=True)
+          extracted.mkdir(parents=True)
+          destination.mkdir(parents=True)
+
+          with zipfile.ZipFile(archive) as zf:
+              names = zf.namelist()
+              if not names:
+                  raise SystemExit('Source archive is empty')
+              for name in names:
+                  path = Path(name)
+                  if path.is_absolute() or '..' in path.parts:
+                      raise SystemExit(f'Unsafe archive path: {name}')
+                  if path.suffix.lower() in {'.jks', '.keystore'}:
+                      raise SystemExit(f'Private key file is not allowed: {name}')
+              zf.extractall(extracted)
+
+          entries = list(extracted.iterdir())
+          source_root = entries[0] if len(entries) == 1 and entries[0].is_dir() else extracted
+          for item in source_root.iterdir():
+              target = destination / item.name
+              if item.is_dir():
+                  shutil.copytree(item, target, dirs_exist_ok=True)
+              else:
+                  shutil.copy2(item, target)
+
+          required = ['LICENSE', 'README.md', 'ZalithLauncher', 'gradlew']
+          missing = [name for name in required if not (destination / name).exists()]
+          if missing:
+              raise SystemExit(f'Missing required NJOL source entries: {missing}')
+
+          print('NJOL source archive validated successfully')
+          PY
+
+      - name: Create backup branch before replacement
+        shell: bash
+        run: |
+          set -euo pipefail
+          BACKUP_BRANCH="backup/pre-current-njol-root-replace-${GITHUB_RUN_ID}"
+          git switch -c "$BACKUP_BRANCH"
+          git push origin "$BACKUP_BRANCH"
+          echo "BACKUP_BRANCH=$BACKUP_BRANCH" >> "$GITHUB_ENV"
+
+      - name: Replace repository root while preserving Actions workflows
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # GITHUB_TOKEN cannot modify workflow files without workflows permission.
+          # Preserve current workflows; the application source is replaced completely.
+          mkdir -p /tmp/njol-preserved-workflows
+          if [[ -d .github/workflows ]]; then
+            cp -a .github/workflows/. /tmp/njol-preserved-workflows/
+          fi
+
+          find . -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf -- {} +
+          cp -a /tmp/njol-new-root/. .
+
+          rm -rf .github/workflows
+          mkdir -p .github/workflows
+          cp -a /tmp/njol-preserved-workflows/. .github/workflows/
+
+          test -f LICENSE
+          test -f README.md
+          test -d ZalithLauncher
+          test -f gradlew
+
+          git add -A
+          git commit -m 'release: replace root with current NJOL source'
+          git push origin HEAD:main
+
+          echo "Root replaced successfully. Backup branch: $BACKUP_BRANCH"
