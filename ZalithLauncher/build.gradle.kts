@@ -25,11 +25,17 @@ val launcherVersionCode = (project.findProperty("launcher_version_code") as? Str
 val launcherVersionName = project.findProperty("launcher_version_name") as? String ?: error("The \"launcher_version_name\" property is not set in gradle.properties.")
 
 val defaultOAuthClientID = project.findProperty("oauth_client_id") as? String
-val defaultStorePassword = project.findProperty("default_store_password") as? String ?: error("The \"default_store_password\" property is not set in gradle.properties.")
-val defaultKeyPassword = project.findProperty("default_key_password") as? String ?: error("The \"default_key_password\" property is not set in gradle.properties.")
 val defaultCurseForgeApiKey = project.findProperty("curseforge_api_key") as? String
 
 val projectArch: String = System.getProperty("arch", "all")
+val releaseKeystorePath = System.getenv("NJOL_RELEASE_KEYSTORE_PATH")
+    ?: project.findProperty("njol_release_keystore") as? String
+val releaseStorePassword = System.getenv("NJOL_RELEASE_STORE_PASSWORD")
+    ?: project.findProperty("njol_release_store_password") as? String
+val releaseKeyAlias = System.getenv("NJOL_RELEASE_KEY_ALIAS")
+    ?: project.findProperty("njol_release_key_alias") as? String
+val releaseKeyPassword = System.getenv("NJOL_RELEASE_KEY_PASSWORD")
+    ?: project.findProperty("njol_release_key_password") as? String
 
 // HMCL loads these Android assets as classpath resources in local JVM tests.
 // Copy only the two files it needs, so the tests use the same data as the app.
@@ -58,16 +64,17 @@ android {
 
     signingConfigs {
         create("releaseBuild") {
-            storeFile = file("zalith_launcher_debug.jks")
-            storePassword = defaultStorePassword
-            keyAlias = "movtery_zalith_debug"
-            keyPassword = defaultKeyPassword
-        }
-        create("debugBuild") {
-            storeFile = file("zalith_launcher_debug.jks")
-            storePassword = defaultStorePassword
-            keyAlias = "movtery_zalith_debug"
-            keyPassword = defaultKeyPassword
+            if (releaseKeystorePath.isNullOrBlank() || releaseStorePassword.isNullOrBlank() ||
+                releaseKeyAlias.isNullOrBlank() || releaseKeyPassword.isNullOrBlank()
+            ) {
+                logger.warn("NJOL release signing is not configured; release tasks will fail until NJOL_RELEASE_* is supplied.")
+                storeFile = file("build-missing-njol-release-keystore.jks")
+            } else {
+                storeFile = file(releaseKeystorePath)
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
         }
     }
 
@@ -95,7 +102,6 @@ android {
             isMinifyEnabled = false
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
-            signingConfig = signingConfigs.getByName("debugBuild")
         }
     }
 

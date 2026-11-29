@@ -33,9 +33,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation3.runtime.entryProvider
 import androidx.navigation3.ui.NavDisplay
+import com.movtery.zalithlauncher.R
 import com.movtery.zalithlauncher.BuildKeys
 import com.movtery.zalithlauncher.components.InstallableItem
 import com.movtery.zalithlauncher.ui.screens.NormalNavKey
@@ -60,7 +62,7 @@ fun SplashScreen(
         TopBar(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(40.dp),
+                .height(56.dp),
             contentColor = onBackgroundColor()
         )
 
@@ -83,13 +85,19 @@ private fun TopBar(
     CompositionLocalProvider(
         LocalContentColor provides contentColor
     ) {
-        Row(
+        Column(
             modifier = modifier,
-            horizontalArrangement = Arrangement.Center
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
             Text(
-                modifier = Modifier.align(Alignment.CenterVertically),
+                modifier = Modifier,
                 text = BuildKeys.LAUNCHER_NAME
+            )
+            Text(
+                text = stringResource(R.string.njol_splash_tagline),
+                style = androidx.compose.material3.MaterialTheme.typography.labelSmall,
+                color = contentColor.copy(alpha = 0.72f)
             )
         }
     }

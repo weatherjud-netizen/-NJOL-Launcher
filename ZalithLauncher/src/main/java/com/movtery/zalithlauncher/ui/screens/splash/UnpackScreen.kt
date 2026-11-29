@@ -19,6 +19,7 @@
 package com.movtery.zalithlauncher.ui.screens.splash
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -37,6 +38,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -82,13 +84,21 @@ fun UnpackScreen(
                 .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            UnpackTaskList(
-                isVisible = isVisible,
-                items = items,
+            Column(
                 modifier = Modifier
                     .weight(7f)
-                    .fillMaxHeight()
-            )
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OverallProgress(items)
+                UnpackTaskList(
+                    isVisible = isVisible,
+                    items = items,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            }
 
             ActionMenu(
                 isVisible = isVisible,
@@ -98,6 +108,33 @@ fun UnpackScreen(
                 onAgreeClick = onAgreeClick
             )
         }
+    }
+}
+
+@Composable
+private fun OverallProgress(items: List<InstallableItem>) {
+    val states = items.map { item ->
+        item.state.collectAsStateWithLifecycle().value
+    }
+    val total = states.size
+    val finished = states.count { it == InstallableItem.State.FINISHED }
+    val progress = if (total == 0) 1f else finished.toFloat() / total.toFloat()
+    val animatedProgress by animateFloatAsState(progress, label = "SplashProgress")
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text = stringResource(
+                R.string.njol_splash_progress,
+                (animatedProgress * 100).toInt(),
+                finished,
+                total
+            ),
+            style = MaterialTheme.typography.labelSmall
+        )
+        LinearProgressIndicator(
+            progress = { animatedProgress },
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 

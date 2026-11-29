@@ -372,19 +372,35 @@ private fun <E: TitledNavKey> TopBar(
                     Column(
                         verticalArrangement = Arrangement.Center
                     ) {
-                        if (festivals.isEmpty()) {
-                            Text(
-                                text = BuildKeys.LAUNCHER_NAME,
-                                style = style,
-                                softWrap = softWarp,
-                                maxLines = maxLines
-                            )
-                        } else {
-                            FestivalTitleText(
-                                festivals = festivals,
-                                style = style,
-                                maxLines = maxLines
-                            )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (festivals.isEmpty()) {
+                                Text(
+                                    text = BuildKeys.LAUNCHER_NAME,
+                                    style = style,
+                                    softWrap = softWarp,
+                                    maxLines = maxLines
+                                )
+                            } else {
+                                FestivalTitleText(
+                                    festivals = festivals,
+                                    style = style,
+                                    maxLines = maxLines
+                                )
+                            }
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ) {
+                                Text(
+                                    text = "NJOL",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                         Text(
                             modifier = Modifier.alpha(0.6f),
