@@ -1,0 +1,216 @@
+name: NJOL Release Test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ANDROID_PLATFORM: "platforms;android-37"
+  BUILD_TOOLS: "build-tools;36.0.0"
+  NDK_VERSION: "ndk;25.2.9519653"
+
+jobs:
+  build:
+    name: Build signed NJOL Release Candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout current NJOL source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+
+          test -x "$SDKMANAGER"
+
+          set +o pipefail
+          yes 2>/dev/null | "$SDKMANAGER" --licenses >/dev/null
+          set -o pipefail
+
+          "$SDKMANAGER" --channel=1 --install \
+            "$ANDROID_PLATFORM" \
+            "$BUILD_TOOLS" \
+            "$NDK_VERSION"
+
+      - name: Restore NJOL release keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.NJOL_RELEASE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.NJOL_RELEASE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.NJOL_RELEASE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.NJOL_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          test -n "$KEYSTORE_B64"
+          test -n "$STORE_PASSWORD"
+          test -n "$KEY_ALIAS"
+          test -n "$KEY_PASSWORD"
+
+          umask 077
+
+          printf '%s' "$KEYSTORE_B64" \
+            | base64 --decode \
+            > "$RUNNER_TEMP/njol-release.jks"
+
+          test -s "$RUNNER_TEMP/njol-release.jks"
+
+          {
+            echo "NJOL_RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/njol-release.jks"
+            echo "NJOL_RELEASE_STORE_PASSWORD=$STORE_PASSWORD"
+            echo "NJOL_RELEASE_KEY_ALIAS=$KEY_ALIAS"
+            echo "NJOL_RELEASE_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build arm64 Release and run tests
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          chmod +x gradlew
+          rm -rf ZalithLauncher/build/outputs/apk/release
+          mkdir -p release-files
+
+          ./gradlew --no-daemon --stacktrace \
+            :ZalithLauncher:testReleaseUnitTest \
+            :ZalithLauncher:assembleRelease \
+            -Darch=arm64
+
+          APK="$(find ZalithLauncher/build/outputs/apk/release \
+            -maxdepth 1 \
+            -type f \
+            -name '*.apk' \
+            | head -n 1)"
+
+          test -n "$APK"
+
+          cp "$APK" release-files/NJOL-release-arm64.apk
+
+      - name: Build universal Release
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          rm -rf ZalithLauncher/build/outputs/apk/release
+
+          ./gradlew --no-daemon --stacktrace \
+            :ZalithLauncher:assembleRelease \
+            -Darch=all
+
+          APK="$(find ZalithLauncher/build/outputs/apk/release \
+            -maxdepth 1 \
+            -type f \
+            -name '*.apk' \
+            | head -n 1)"
+
+          test -n "$APK"
+
+          cp "$APK" release-files/NJOL-release-universal.apk
+
+      - name: Verify APK signature and metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+
+          test -x "$APKSIGNER"
+          test -x "$AAPT2"
+
+          : > release-files/apk-info.txt
+
+          for APK in release-files/*.apk; do
+            echo "Checking $APK"
+
+            "$APKSIGNER" verify --verbose "$APK"
+
+            BADGING="$("$AAPT2" dump badging "$APK")"
+
+            echo "$BADGING" | grep -q \
+              "package: name='com.napolejavaon.launcher'"
+
+            echo "$BADGING" | grep -q \
+              "versionName='1.0.0'"
+
+            echo "$BADGING" >> release-files/apk-info.txt
+          done
+
+      - name: Verify APK architectures
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          AAPT2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+
+          ARM64_INFO="$("$AAPT2" dump badging \
+            release-files/NJOL-release-arm64.apk)"
+
+          UNIVERSAL_INFO="$("$AAPT2" dump badging \
+            release-files/NJOL-release-universal.apk)"
+
+          echo "$ARM64_INFO" | grep -q \
+            "native-code: 'arm64-v8a'"
+
+          echo "$UNIVERSAL_INFO" | grep -q \
+            "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86' 'x86_64'"
+
+      - name: Create source archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f LICENSE
+          test -f LICENSE_RU.md
+          test -f README.md
+          test -f README_NJOL_RU.md
+          test -f RELEASE_RU.md
+          test -f THIRD_PARTY_NOTICES_RU.md
+
+          git archive \
+            --format=zip \
+            --prefix="NJOL-release-test/" \
+            -o "release-files/NJOL-Source-release-test.zip" \
+            HEAD
+
+      - name: Generate and verify checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cd release-files
+
+          sha256sum \
+            NJOL-release-arm64.apk \
+            NJOL-release-universal.apk \
+            NJOL-Source-release-test.zip \
+            > NJOL-checksums.txt
+
+          sha256sum -c NJOL-checksums.txt
+
+      - name: Upload Release Candidate artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NJOL-release-test
+          path: release-files/*
+          if-no-files-found: error
+          compression-level: 0
