@@ -1,0 +1,165 @@
+name: NJOL production release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to publish, for example v1.0.0-rc1 or v1.0.0'
+        required: true
+        type: string
+      publish:
+        description: 'Publish a non-prerelease GitHub release after all checks pass'
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: njol-production-release
+  cancel-in-progress: false
+
+env:
+  JAVA_VERSION: '17'
+  ANDROID_PLATFORM: 'platforms;android-37'
+  BUILD_TOOLS: 'build-tools;36.0.0'
+  NDK_VERSION: 'ndk;25.2.9519653'
+
+jobs:
+  build-release:
+    name: Build and verify signed NJOL Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout the requested tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Install Android SDK, build tools and NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="${ANDROID_HOME:?ANDROID_HOME is required}/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses >/dev/null
+          set -o pipefail
+          "$SDKMANAGER" --channel=1 --install "$ANDROID_PLATFORM" "$BUILD_TOOLS" "$NDK_VERSION"
+
+      - name: Materialize the private NJOL release keystore
+        shell: bash
+        env:
+          NJOL_RELEASE_KEYSTORE_B64: ${{ secrets.NJOL_RELEASE_KEYSTORE_B64 }}
+          NJOL_RELEASE_STORE_PASSWORD: ${{ secrets.NJOL_RELEASE_STORE_PASSWORD }}
+          NJOL_RELEASE_KEY_ALIAS: ${{ secrets.NJOL_RELEASE_KEY_ALIAS }}
+          NJOL_RELEASE_KEY_PASSWORD: ${{ secrets.NJOL_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$NJOL_RELEASE_KEYSTORE_B64"
+          test -n "$NJOL_RELEASE_STORE_PASSWORD"
+          test -n "$NJOL_RELEASE_KEY_ALIAS"
+          test -n "$NJOL_RELEASE_KEY_PASSWORD"
+          umask 077
+          printf '%s' "$NJOL_RELEASE_KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/njol-release.jks"
+          test -s "$RUNNER_TEMP/njol-release.jks"
+          {
+            echo "NJOL_RELEASE_KEYSTORE_PATH=$RUNNER_TEMP/njol-release.jks"
+            echo "NJOL_RELEASE_STORE_PASSWORD=$NJOL_RELEASE_STORE_PASSWORD"
+            echo "NJOL_RELEASE_KEY_ALIAS=$NJOL_RELEASE_KEY_ALIAS"
+            echo "NJOL_RELEASE_KEY_PASSWORD=$NJOL_RELEASE_KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build arm64 Release and run unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace \
+            :ZalithLauncher:testReleaseUnitTest \
+            :ZalithLauncher:assembleRelease \
+            -Darch=arm64
+          mkdir -p release-files
+          APK="$(find ZalithLauncher/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          cp "$APK" release-files/NJOL-release-arm64.apk
+
+      - name: Build universal Release
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --stacktrace :ZalithLauncher:assembleRelease -Darch=all
+          APK="$(find ZalithLauncher/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' | head -n 1)"
+          test -n "$APK"
+          cp "$APK" release-files/NJOL-release-universal.apk
+
+      - name: Verify package, version and release certificate
+        shell: bash
+        run: |
+          set -euo pipefail
+          for apk in release-files/*.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$apk" | tee -a release-files/signature-verification.txt
+            grep -q 'Verified using v2 scheme' release-files/signature-verification.txt
+            "$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" | tee -a release-files/apk-badging.txt
+            grep -q "package: name='com.napolejavaon.launcher'" release-files/apk-badging.txt
+            grep -q "versionName='1.0.0'" release-files/apk-badging.txt
+          done
+
+      - name: Create exact GPL source archive and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f LICENSE
+          test -f LICENSE_RU.md
+          test -f README.md
+          test -f README_NJOL_RU.md
+          test -f THIRD_PARTY_NOTICES_RU.md
+          test -f RELEASE_RU.md
+          git archive --format=zip --prefix="NJOL-${{ inputs.tag }}/" \
+            -o "release-files/NJOL-Source-${{ inputs.tag }}.zip" HEAD
+          unzip -Z1 "release-files/NJOL-Source-${{ inputs.tag }}.zip" | grep -q 'LICENSE$'
+          unzip -Z1 "release-files/NJOL-Source-${{ inputs.tag }}.zip" | grep -q 'THIRD_PARTY_NOTICES_RU.md$'
+          (cd release-files && sha256sum *.apk *.zip) | tee NJOL-checksums.txt
+          (cd release-files && sha256sum -c NJOL-checksums.txt)
+
+      - name: Upload signed release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NJOL-${{ inputs.tag }}-production
+          path: release-files/*
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Publish non-prerelease only when explicitly selected
+        if: ${{ inputs.publish == true }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: NJOL ${{ inputs.tag }}
+          prerelease: false
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          body: |
+            ## NapoleJavaON Launcher — production release
+
+            APK подписаны закрытым NJOL release keystore. В приложении сохранены GPLv3 license, upstream attribution, copyright headers и third-party notices.
+
+            Перед публикацией этот build должен пройти установку, вход, запуск Minecraft, проверку Forge/Fabric/NeoForge и crash-flow на реальном Redmi Note 12.
+          files: |
+            release-files/*.apk
+            release-files/*.zip
+            release-files/NJOL-checksums.txt
+            release-files/signature-verification.txt
+            release-files/apk-badging.txt
